@@ -1,0 +1,13 @@
+# Runtime files created by the daemon / installer
+*.log
+*.pid
+stop.flag
+
+# Local builds and editor/OS files
+*.exe
+*.pdb
+.vs/
+bin/
+obj/
+Thumbs.db
+.DS_Store
