@@ -1,46 +1,49 @@
+﻿param(
+    [switch]$RemoveCertificate
+)
+
 $ErrorActionPreference = 'Stop'
-$dir = Split-Path -Parent $MyInvocation.MyCommand.Path
-$script = Join-Path $dir 'FanBoostDaemon.ps1'
-$pidFile = Join-Path $dir 'daemon.pid'
-$stopFile = Join-Path $dir 'stop.flag'
-$powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+$root = Split-Path -Parent $MyInvocation.MyCommand.Path
+$packageName = 'CopilotFanBoost.Provider'
+$certPath = Join-Path $root 'release\CopilotFanBoost.cer'
+$trustScript = Join-Path $root 'trust-cert.ps1'
+$expectedThumbprint = '26A6412CBCD50E02D0C83CB6A32CFDA2249F0692'
 
-if (Test-Path -LiteralPath $script) {
-    try {
-        $offArguments = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -STA -File `"$script`" -Mode off"
-        Start-Process -FilePath $powershell -ArgumentList $offArguments -WindowStyle Hidden -Wait | Out-Null
-        Write-Output "Sent FAN_BOOST_OFF."
-    } catch {
-        Write-Output "Could not send FAN_BOOST_OFF: $($_.Exception.Message)"
+$installed = Get-AppxPackage -Name $packageName -ErrorAction SilentlyContinue
+if ($installed) {
+    Write-Host "Removing CopilotFanBoost.Provider version $($installed.Version)..."
+    Remove-AppxPackage -Package $installed.PackageFullName
+}
+else {
+    Write-Host 'CopilotFanBoost.Provider is not installed for the current user.'
+}
+
+$dataDirectory = Join-Path $env:LOCALAPPDATA 'CopilotFanBoost'
+if (Test-Path -LiteralPath $dataDirectory) {
+    Remove-Item -LiteralPath $dataDirectory -Recurse -Force
+    Write-Host "Removed $dataDirectory"
+}
+
+if ($RemoveCertificate) {
+    if (-not (Test-Path -LiteralPath $certPath)) {
+        throw "Certificate file not found: $certPath"
     }
-}
-
-New-Item -ItemType File -Path $stopFile -Force | Out-Null
-Start-Sleep -Milliseconds 1500
-
-if (Test-Path -LiteralPath $pidFile) {
-    try {
-        $daemonPid = [int]((Get-Content -LiteralPath $pidFile -Raw).Trim())
-        $process = Get-Process -Id $daemonPid -ErrorAction SilentlyContinue
-        if ($process) {
-            $process.WaitForExit(5000) | Out-Null
-            if (-not $process.HasExited) {
-                Stop-Process -Id $daemonPid -Force -ErrorAction SilentlyContinue
-            }
-        }
-    } catch {
+    if (-not (Test-Path -LiteralPath $trustScript)) {
+        throw "Certificate trust script not found: $trustScript"
     }
+    Write-Host 'Removing the signing certificate from LocalMachine TrustedPeople (UAC required)...'
+    $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $arguments = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"' + $trustScript + '"'), '-CertPath', ('"' + $certPath + '"'), '-Remove')
+    $elevated = Start-Process -FilePath $powershell -Verb RunAs -ArgumentList $arguments -PassThru -WindowStyle Hidden
+    $elevated.WaitForExit()
+    Write-Host 'Certificate removal requested.'
 }
 
-Remove-Item -LiteralPath $stopFile -Force -ErrorAction SilentlyContinue
-Remove-Item -LiteralPath $pidFile -Force -ErrorAction SilentlyContinue
-
-$shortcutPath = Join-Path ([Environment]::GetFolderPath('Startup')) 'CopilotFanBoost.lnk'
-if (Test-Path -LiteralPath $shortcutPath) {
-    Remove-Item -LiteralPath $shortcutPath -Force
-    Write-Output "Removed startup shortcut: $shortcutPath"
-} else {
-    Write-Output "Startup shortcut was not present."
+$currentUserStore = @(Get-ChildItem 'Cert:\CurrentUser\TrustedPeople' -ErrorAction SilentlyContinue | Where-Object { $_.Thumbprint -eq $expectedThumbprint })
+foreach ($certificate in $currentUserStore) {
+    Remove-Item -LiteralPath ('Cert:\CurrentUser\TrustedPeople\' + $certificate.Thumbprint) -Force
 }
 
-Write-Output "Fan boost hotkey daemon stopped. You can delete the folder $dir if you no longer need it."
+Write-Host ''
+Write-Host 'Uninstall complete.'
+Write-Host 'If Windows still shows the Copilot key target as 风扇强冷开关 / FanBoost, set it to Search or Right Ctrl in Settings.'

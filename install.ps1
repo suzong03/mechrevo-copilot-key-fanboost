@@ -1,58 +1,79 @@
+﻿param(
+    [switch]$Force
+)
+
 $ErrorActionPreference = 'Stop'
-$dir = Split-Path -Parent $MyInvocation.MyCommand.Path
-$script = Join-Path $dir 'FanBoostDaemon.ps1'
-$pidFile = Join-Path $dir 'daemon.pid'
-$stopFile = Join-Path $dir 'stop.flag'
+$root = Split-Path -Parent $MyInvocation.MyCommand.Path
+$msix = Join-Path $root 'release\CopilotFanBoost.Provider.msix'
+$certPath = Join-Path $root 'release\CopilotFanBoost.cer'
+$trustScript = Join-Path $root 'trust-cert.ps1'
+$packageName = 'CopilotFanBoost.Provider'
+$targetVersion = [Version]'2.0.1.0'
+$expectedThumbprint = '26A6412CBCD50E02D0C83CB6A32CFDA2249F0692'
 
-if (-not (Test-Path -LiteralPath $script)) {
-    throw "Missing $script"
+if (-not (Test-Path -LiteralPath $msix)) {
+    throw "Package not found: $msix"
+}
+if (-not (Test-Path -LiteralPath $certPath)) {
+    throw "Certificate not found: $certPath"
 }
 
-if (Test-Path -LiteralPath $pidFile) {
+$certificate = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2($certPath)
+if ($certificate.Thumbprint -ne $expectedThumbprint) {
+    throw "Unexpected certificate thumbprint: $($certificate.Thumbprint)"
+}
+
+$trusted = @(Get-ChildItem 'Cert:\LocalMachine\TrustedPeople' -ErrorAction SilentlyContinue | Where-Object { $_.Thumbprint -eq $expectedThumbprint })
+if ($trusted.Count -eq 0) {
+    if (-not (Test-Path -LiteralPath $trustScript)) {
+        throw "Certificate trust script not found: $trustScript"
+    }
+    Write-Host 'The package signing certificate is not trusted yet. A UAC prompt will appear once.'
+    $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $arguments = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"' + $trustScript + '"'), '-CertPath', ('"' + $certPath + '"'))
     try {
-        $runningPid = [int]((Get-Content -LiteralPath $pidFile -Raw).Trim())
-        $running = Get-Process -Id $runningPid -ErrorAction SilentlyContinue
-        if ($running) {
-            New-Item -ItemType File -Path $stopFile -Force | Out-Null
-            $running.WaitForExit(5000) | Out-Null
-        }
-    } catch {
+        $elevated = Start-Process -FilePath $powershell -Verb RunAs -ArgumentList $arguments -PassThru -WindowStyle Hidden
+        $elevated.WaitForExit()
     }
-    Remove-Item -LiteralPath $stopFile -Force -ErrorAction SilentlyContinue
-    Remove-Item -LiteralPath $pidFile -Force -ErrorAction SilentlyContinue
-}
-
-$startup = [Environment]::GetFolderPath('Startup')
-$shortcutPath = Join-Path $startup 'CopilotFanBoost.lnk'
-$powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-$arguments = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -STA -File `"$script`""
-
-$shell = New-Object -ComObject WScript.Shell
-$shortcut = $shell.CreateShortcut($shortcutPath)
-$shortcut.TargetPath = $powershell
-$shortcut.Arguments = $arguments
-$shortcut.WorkingDirectory = $dir
-$shortcut.WindowStyle = 7
-$shortcut.Description = 'Copilot key toggles the MECHREVO one-key strong cooling mode'
-$shortcut.Save()
-Write-Output "Startup shortcut created: $shortcutPath"
-
-$stdout = Join-Path $dir 'daemon.out.log'
-$stderr = Join-Path $dir 'daemon.err.log'
-Start-Process -FilePath $powershell -ArgumentList $arguments -WorkingDirectory $dir -WindowStyle Hidden -RedirectStandardOutput $stdout -RedirectStandardError $stderr | Out-Null
-
-$deadline = (Get-Date).AddSeconds(15)
-$daemonPid = $null
-while ((Get-Date) -lt $deadline) {
-    Start-Sleep -Milliseconds 500
-    if (Test-Path -LiteralPath $pidFile) {
-        $daemonPid = (Get-Content -LiteralPath $pidFile -Raw).Trim()
-        break
+    catch {
+        throw "Certificate trust was not granted. Run install.cmd again and approve the UAC prompt. Original error: $($_.Exception.Message)"
+    }
+    $trusted = @(Get-ChildItem 'Cert:\LocalMachine\TrustedPeople' -ErrorAction SilentlyContinue | Where-Object { $_.Thumbprint -eq $expectedThumbprint })
+    if ($trusted.Count -eq 0) {
+        throw 'Certificate could not be installed into LocalMachine TrustedPeople.'
     }
 }
 
-if ($daemonPid) {
-    Write-Output "Daemon started, PID=$daemonPid"
-} else {
-    Write-Output "Daemon did not report a PID yet. Check fanboost.log / daemon.err.log."
+$installed = Get-AppxPackage -Name $packageName -ErrorAction SilentlyContinue
+if ($installed -and -not $Force) {
+    $installedVersion = [Version]$installed.Version
+    if ($installedVersion -ge $targetVersion) {
+        Write-Host "CopilotFanBoost.Provider is already installed (version $installedVersion)."
+    }
+    else {
+        Write-Host "Updating CopilotFanBoost.Provider from $installedVersion to $targetVersion..."
+        Add-AppxPackage -Path $msix
+    }
 }
+else {
+    if ($installed -and $Force) {
+        Write-Host "Removing existing CopilotFanBoost.Provider version $($installed.Version)..."
+        Remove-AppxPackage -Package $installed.PackageFullName
+    }
+    Write-Host "Installing CopilotFanBoost.Provider version $targetVersion..."
+    Add-AppxPackage -Path $msix
+}
+
+$installed = Get-AppxPackage -Name $packageName -ErrorAction Stop
+$familyName = $installed.PackageFamilyName
+$aumid = "$familyName!FanBoostProvider"
+Write-Host ''
+Write-Host 'Installation complete.'
+Write-Host "Package: $($installed.PackageFullName)"
+Write-Host "AUMID:   $aumid"
+Write-Host ''
+Write-Host 'Select it in Windows Settings:'
+Write-Host '  Settings > Bluetooth & devices > Keyboard > Customize Copilot key'
+Write-Host '  > Open app > 风扇强冷开关 (FanBoost on non-Chinese Windows)'
+Write-Host ''
+Write-Host 'The old keyboard-hook daemon is not installed by this package.'
