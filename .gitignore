@@ -1,11 +1,11 @@
-# Runtime files created by the daemon / installer
 *.log
 *.pid
 stop.flag
-
-# Local builds and editor/OS files
-*.exe
-*.pdb
+*.pfx
+*.pvk
+Provider/out/
+Provider/layout/
+Provider/signing/
 .vs/
 bin/
 obj/
